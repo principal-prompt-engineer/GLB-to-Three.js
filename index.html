@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GLB to three.js</title>
+<meta name="claude:search" content="A GLB viewer and converter. Open a .glb model, compare the original with a simplified mesh side by side, inspect parts, adjust detail, then copy or download three.js code or JSON.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#e9edf0;--panel:#fff;--ink:#17232d;--line:#c5ced6;--acc:#0b6e8a}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131b21;--panel:#1c272f;--ink:#e3ebf0;--line:#35454f;--acc:#55bfd8;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#131b21;--panel:#1c272f;--ink:#e3ebf0;--line:#35454f;--acc:#55bfd8;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:14px}
+h1{font-size:20px;margin:0 12px 0 0}header{position:sticky;top:env(safe-area-inset-top,0px);background:var(--bg);z-index:2}header,.row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.pane{position:relative;height:min(46vh,420px);min-height:260px;background:var(--panel);border:1px solid var(--line);margin:12px 0 8px;overflow:hidden}
+.pane>div{position:absolute;left:8px;top:8px;right:8px;pointer-events:none}canvas{display:block;touch-action:none}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}@media(max-width:800px){.cols{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--panel);border:1px solid var(--line);padding:12px}h2{font-size:15px;margin:0 0 8px}
+label{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:6px 0}input[type=range]{width:55%;accent-color:var(--acc)}
+button,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--acc);padding:6px 10px;cursor:pointer}
+textarea{width:100%;height:220px;margin-top:8px;background:var(--panel);color:var(--ink);border:1px solid var(--line);font:12px monospace}
+#parts{max-height:180px;overflow:auto}#parts span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40%}
+#parts{max-height:340px;border-block:1px solid var(--line);margin:8px 0}summary{cursor:pointer;padding:6px 0;font-weight:600}
+.part>button{display:flex;gap:8px;width:100%;align-items:center;border:0;background:none;padding:4px;text-align:left}.part>button i{width:12px;height:12px;border:1px solid var(--line)}.part>button small{margin-left:auto}
+.part.hot{background:color-mix(in srgb,var(--acc) 18%,transparent)}.part.sel{outline:2px solid var(--acc);outline-offset:-2px}.part .more{display:none;padding:0 8px}.part.sel .more{display:block}
+@media(min-width:801px){.pane{position:sticky;top:calc(env(safe-area-inset-top,0px) + 56px);z-index:1}header{padding-block:6px}}
+.track{position:relative;width:55%}.track input{width:100%;display:block}.track u{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink);pointer-events:none}
+</style></head><body>
+<header><h1>GLB to three.js</h1><span id="msg" role="status">Showing a sample shape.</span></header>
+<div class="cols">
+<div><div class="pane"><div id="s0">Original</div></div>
+<section><h2>Original</h2><label>Open a .glb <input type="file" id="file" accept=".glb"></label></section></div>
+<div><div class="pane"><div id="s1">Simplified mesh</div></div>
+<section><h2>Simplified mesh</h2>
+<label>Detail <input type="range" id="res" min="4" max="320" value="32"></label>
+<label>Number precision <input type="range" id="dec" min="1" max="4" value="3"></label>
+<label>Faceted shading <input type="checkbox" id="flat"></label>
+<label>Wireframe <input type="checkbox" id="wire0"></label>
+<p style="margin:8px 0 0">Hover the original or simplified model to find a part. Click to select it.</p><div id="parts"></div><div class="row"><button data-n="0" data-a="copy">Copy code</button><button data-n="0" data-a="js" hidden>Download .js</button><button data-n="0" data-a="json" hidden>Download JSON</button></div><textarea id="code0" readonly aria-label="Generated code"></textarea></section></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/meshopt_decoder.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=id=>document.getElementById(id),V=THREE.Vector3;
+window.createImageBitmap=undefined; // makes embedded textures load as ordinary images
+function addMesh(THREE,group,pos,col,idx,flat,look){
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  if(col)g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+  g.setIndex(idx);g.computeVertexNormals();
+  const {color,emissive,...rest}=look;
+  const Material=rest.clearcoat?THREE.MeshPhysicalMaterial:THREE.MeshStandardMaterial;
+  const m=new Material({...rest,flatShading:flat,side:THREE.DoubleSide,vertexColors:!!col});
+  m.color.fromArray(color);m.emissive.fromArray(emissive);
+  group.add(new THREE.Mesh(g,m));
+}
+const cam=new THREE.PerspectiveCamera(40,1,.01,100);cam.position.set(2.4,1.4,3);
+const views=[...document.querySelectorAll('.pane')].map(el=>{const r=new THREE.WebGLRenderer({antialias:true,alpha:true});r.outputEncoding=THREE.sRGBEncoding;r.setPixelRatio(Math.min(devicePixelRatio,2));el.prepend(r.domElement);return {el,r,orbit:new THREE.OrbitControls(cam,r.domElement)}});
+const scenes=[0,1].map(()=>{const s=new THREE.Scene(),l=new THREE.DirectionalLight(0xffffff,.8);l.position.set(2,3,4);s.add(new THREE.HemisphereLight(0xffffff,0x445566,.9),l);return s});
+let original,parts=[],out=[null],codes=[''];
+
+const images=new Map();
+function texel(tex,u,v){
+  if(!tex||!tex.image)return null;
+  let d=images.get(tex.image);
+  if(!d){const c=document.createElement('canvas');c.width=Math.min(tex.image.width,512);c.height=Math.min(tex.image.height,512);
+    const x=c.getContext('2d');x.drawImage(tex.image,0,0,c.width,c.height);d=x.getImageData(0,0,c.width,c.height);images.set(tex.image,d)}
+  const w=n=>n-Math.floor(n),i=(Math.floor(w(v)*d.height)*d.width+Math.floor(w(u)*d.width))*4;
+  return new THREE.Color(d.data[i]/255,d.data[i+1]/255,d.data[i+2]/255).convertSRGBToLinear();
+}
+function unpack(at){ // expands compact integer vertex data into ordinary numbers
+  if(!at.normalized&&!at.isInterleavedBufferAttribute)return at;
+  const A=at.isInterleavedBufferAttribute?at.data.array:at.array,n=at.itemSize,step=at.isInterleavedBufferAttribute?at.data.stride:n,off=at.offset||0;
+  const max=!at.normalized?0:A instanceof Int8Array?127:A instanceof Uint8Array?255:A instanceof Int16Array?32767:A instanceof Uint16Array?65535:0;
+  const out=new Float32Array(at.count*n);
+  for(let i=0;i<at.count;i++)for(let k=0;k<n;k++){const v=A[i*step+off+k];out[i*n+k]=max?Math.max(v/max,-1):v}
+  return new THREE.BufferAttribute(out,n);
+}
+function load(root){
+  if(original)scenes[0].remove(original);
+  images.clear();parts=[];root.updateMatrixWorld(true);
+  root.traverse(o=>{
+    if(!o.isMesh)return;
+    const g=o.geometry,a=g.attributes,P=[],C=[];
+    for(const key in a)a[key]=unpack(a[key]);
+    const I=g.index?Array.from(g.index.array):Array.from({length:a.position.count},(_,i)=>i);
+    const mats=[].concat(o.material),matOf=new Array(a.position.count).fill(mats[0]);
+    g.groups.forEach(gr=>{for(let i=gr.start;i<gr.start+gr.count&&i<I.length;i++)matOf[I[i]]=mats[gr.materialIndex]||mats[0]});
+    for(let i=0;i<a.position.count;i++){
+      const p=new V();
+      if(o.isSkinnedMesh)o.boneTransform(i,p);else p.fromBufferAttribute(a.position,i);
+      P.push(p.applyMatrix4(o.matrixWorld));
+      const m=matOf[i],c=m.color?m.color.clone():new THREE.Color(.6,.6,.6);
+      if(a.color&&m.vertexColors)c.multiply(new THREE.Color(a.color.getX(i),a.color.getY(i),a.color.getZ(i)));
+      const t=a.uv&&texel(m.map,a.uv.getX(i),a.uv.getY(i));if(t)c.multiply(t);
+      C.push(c);
+    }
+    o.userData.part=parts.length;o.material=Array.isArray(o.material)?o.material.map(x=>x.clone()):o.material.clone();
+    const m0=mats[0],n3=v=>+v.toFixed(3);
+    const painted=!!(m0.map||(m0.vertexColors&&a.color))||mats.length>1;
+    const look={color:painted?[1,1,1]:m0.color.toArray().map(n3),emissive:m0.emissive?m0.emissive.toArray().map(n3):[0,0,0],
+      metalness:n3(m0.metalness??0),roughness:n3(m0.roughness??0.8),transparent:m0.transparent,opacity:n3(m0.opacity)};
+    if(m0.clearcoat){look.clearcoat=n3(m0.clearcoat);look.clearcoatRoughness=n3(m0.clearcoatRoughness)}
+    parts.push({look,painted,name:o.name||'Part '+(parts.length+1),P,C,I,res:null,mult:1,size:1});
+  });
+  if(!parts.length){$('msg').textContent='That file has no meshes to convert.';return}
+  const box=new THREE.Box3();parts.forEach(m=>m.P.forEach(p=>box.expandByPoint(p)));
+  const mid=box.getCenter(new V()),size=box.getSize(new V()),f=2/(Math.max(size.x,size.y,size.z)||1);
+  parts.forEach(m=>m.P.forEach(p=>p.sub(mid).multiplyScalar(f)));
+  original=new THREE.Group();original.add(root);original.scale.setScalar(f);original.position.copy(mid).multiplyScalar(-f);scenes[0].add(original);
+  buildList();
+  buildMesh();
+}
+let sel=-1,hot=-1,solo=false;
+function el(tag,props,...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e}
+function slider(label,min,max,step,value,oninput){const r=el('input',{type:'range',min,max,step,value});r.oninput=()=>oninput(+r.value);return el('label',{},label,r)}
+function detail(label,oninput){ // full range, with a line at the main setting
+  const r=el('input',{type:'range',min:4,max:320,value:+$('res').value}),mark=el('u',{title:'Main detail'});r.oninput=()=>oninput(+r.value);
+  return {node:el('label',{},label,el('span',{className:'track'},r,mark)),r,mark};
+}
+function marks(){const main=+$('res').value,at=(main-4)/316;
+  document.querySelectorAll('.track u').forEach(u=>u.style.left='calc('+at*100+'% + '+(8-16*at)+'px)');
+  parts.forEach(m=>{if(m.ctl&&m.res===null)m.ctl.r.value=main});}
+function buildList(){
+  sel=hot=-1;solo=false;frameOn(-1);$('parts').textContent='';
+  const groups=new Map();
+  parts.forEach((m,i)=>{const g=m.name.replace(/(_geo)?(_\d+)?$/,'')||m.name;if(!groups.has(g))groups.set(g,[]);groups.get(g).push(i)});
+  groups.forEach((ids,name)=>{
+    const d=el('details',{open:groups.size===1},el('summary',{textContent:name+' ('+ids.length+(ids.length>1?' parts)':' part)')}));
+    const all=detail('All of '+name,v=>{ids.forEach(i=>{parts[i].res=v;parts[i].ctl.r.value=v});later()});d.append(all.node);
+    ids.forEach(i=>{const m=parts[i],c=new THREE.Color(0,0,0);m.C.forEach(x=>c.add(x));c.multiplyScalar(1/m.C.length).convertLinearToSRGB();
+      const chip=el('i',{});chip.style.background='#'+c.getHexString();
+      m.count=el('small',{});
+      const head=el('button',{type:'button'},chip,m.name,m.count);head.onclick=()=>select(sel===i?-1:i);
+      m.ctl=detail('Detail',v=>{m.res=v;later()});
+      const reset=el('button',{type:'button',textContent:'Follow main detail'});reset.onclick=()=>{m.res=null;marks();later()};
+      m.only=el('input',{type:'checkbox'});m.only.onchange=()=>{solo=m.only.checked;frameOn(solo?i:-1);paint()};
+      m.row=el('div',{className:'part'},head,el('div',{className:'more'},m.ctl.node,reset,el('label',{},'Show only this part',m.only)));
+      m.row.onpointerenter=()=>{hot=i;paint()};m.row.onpointerleave=()=>{hot=-1;paint()};
+      d.append(m.row)});
+    $('parts').append(d)});
+  marks();
+}
+function frameOn(i){ // centre all views on one part, or back on the whole model
+  const box=new THREE.Box3();if(i>=0)parts[i].P.forEach(p=>box.expandByPoint(p));
+  const mid=i<0?new V():box.getCenter(new V()),dist=i<0?4:Math.max(box.getSize(new V()).length()*2,.15);
+  const dir=cam.position.clone().sub(views[0].orbit.target).normalize();
+  cam.position.copy(mid).addScaledVector(dir,dist);views.forEach(v=>{v.orbit.target.copy(mid);v.orbit.update()});
+}
+function select(i){
+  const was=solo;sel=i;solo=false;parts.forEach(m=>m.only.checked=false);if(was)frameOn(-1);
+  parts.forEach((m,n)=>m.row.classList.toggle('sel',n===i));
+  if(i>=0){const m=parts[i];m.row.parentElement.open=true;m.row.scrollIntoView({block:'nearest',behavior:'smooth'})}
+  paint();
+}
+function paint(clean){
+  [original,out[0]].forEach(root=>root&&root.traverse(o=>{
+    const i=o.userData.part;if(i===undefined||!o.isMesh)return;
+    o.visible=clean||!solo||i===sel;
+    [].concat(o.material).forEach(m=>{if(!m.emissive)return;if(m.userData.glow===undefined)m.userData.glow=m.emissive.getHex();
+      const on=!clean&&!solo&&(i===hot||i===sel);m.emissive.setHex(on?(i===hot?0x0088cc:0x885500):m.userData.glow)})}));
+  parts.forEach((m,i)=>m.row&&m.row.classList.toggle('hot',i===hot));
+}
+const ray=new THREE.Raycaster();
+function pick(e,n){
+  const b=e.currentTarget.getBoundingClientRect(),root=n?out[0]:original,list=[];
+  root.updateMatrixWorld(true);root.traverse(o=>{if(o.isMesh&&o.visible)list.push(o)});
+  ray.setFromCamera({x:(e.clientX-b.left)/b.width*2-1,y:1-(e.clientY-b.top)/b.height*2},cam);
+  const h=ray.intersectObjects(list)[0];return h?h.object.userData.part:-1;
+}
+[0,1].forEach(n=>{const c=views[n].r.domElement;let down,wait=false;
+  c.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
+  c.addEventListener('pointerup',e=>{if(down&&Math.hypot(e.clientX-down[0],e.clientY-down[1])<5){const i=pick(e,n);if(i>=0)select(i)}down=null});
+  c.addEventListener('pointermove',e=>{if(wait||e.buttons)return;wait=true;const ev={currentTarget:c,clientX:e.clientX,clientY:e.clientY};
+    requestAnimationFrame(()=>{wait=false;const i=pick(ev,n);c.title=i>=0?parts[i].name:'';if(i!==hot){hot=i;paint()}})});
+  c.addEventListener('pointerleave',()=>{hot=-1;paint()});
+});
+function finish(n,group,body,fn,label){
+  if(out[n])scenes[n+1].remove(out[n]);
+  out[n]=group;scenes[n+1].add(group);
+  codes[n]='// three.js r128. Model is centred and scaled to 2 units.\n// Use: scene.add(createModel(THREE)); renderer.outputEncoding = THREE.sRGBEncoding;\n'+fn+'\nfunction createModel(THREE) {\n  const group = new THREE.Group();\n'+body+'  return group;\n}\n';
+  $('s'+(n+1)).textContent=label+', '+Math.ceil(codes[n].length/1024)+' KB of code';
+  setWire();show();
+}
+function buildMesh(){
+  const group=new THREE.Group(),r=v=>+v.toFixed(+$('dec').value),flat=$('flat').checked;
+  let body='',tris=0;
+  parts.forEach((m,n)=>{
+    const res=m.res===null?+$('res').value:m.res,cell=res>=320?1e-5:2/res,cells=new Map();
+    const id=m.P.map((p,i)=>{const key=Math.round(p.x/cell)+','+Math.round(p.y/cell)+','+Math.round(p.z/cell);
+      let c=cells.get(key);if(!c){c={p:new V(),c:[0,0,0],n:0,out:-1};cells.set(key,c)}
+      c.p.add(p);c.c[0]+=m.C[i].r;c.c[1]+=m.C[i].g;c.c[2]+=m.C[i].b;c.n++;return c});
+    const pos=[],col=[],idx=[],seen=new Set();
+    for(let t=0;t+2<m.I.length;t+=3){
+      const c=[id[m.I[t]],id[m.I[t+1]],id[m.I[t+2]]];
+      if(c[0]===c[1]||c[1]===c[2]||c[0]===c[2])continue;
+      const tri=c.map(v=>{if(v.out<0){v.out=pos.length/3;pos.push(...v.p.clone().divideScalar(v.n).toArray().map(r));if(m.painted)col.push(...v.c.map(x=>+(x/v.n).toFixed(3)))}return v.out});
+      const key=[...tri].sort((a,b)=>a-b).join();if(!seen.has(key)){seen.add(key);idx.push(...tri)}
+    }
+    m.count.textContent=idx.length/3+' tris';
+    if(!idx.length)return;
+    tris+=idx.length/3;addMesh(THREE,group,pos,m.painted?col:null,idx,flat,m.look);group.children[group.children.length-1].userData.part=n;
+    body+='  addMesh(THREE, group, '+[pos,m.painted?col:null,idx].map(x=>JSON.stringify(x)).join(', ')+', '+flat+', '+JSON.stringify(m.look)+');\n';
+  });
+  finish(0,group,body,addMesh.toString(),'Simplified mesh: '+tris+' triangles');paint();
+}
+function setWire(){out.forEach((g,n)=>g&&g.traverse(o=>{if(o.material)o.material.wireframe=$('wire'+n).checked}))}
+function show(){codes.forEach((c,n)=>$('code'+n).value=c)}
+let timer;const later=()=>{clearTimeout(timer);timer=setTimeout(()=>{buildMesh()},250)};
+['res','dec','flat'].forEach(i=>$(i).oninput=()=>{marks();clearTimeout(timer);timer=setTimeout(buildMesh,200)});
+$('wire0').onchange=setWire;
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('msg').textContent='Converting '+f.name+'…';
+  const fail=x=>{console.error(x);$('msg').textContent='Couldn’t open that file. Use a .glb without Draco or KTX2 compression.'};
+  try{new THREE.GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parse(await f.arrayBuffer(),'',g=>setTimeout(()=>{try{$('msg').textContent=f.name+' (rest pose, animation not converted)';load(g.scene);$('s0').textContent='Original: '+parts.reduce((t,m)=>t+m.I.length/3,0)+' triangles, '+Math.ceil(f.size/1024)+' KB file'}catch(x){fail(x)}},300),fail)}catch(x){fail(x)}};
+const btn=a=>document.querySelectorAll('[data-a="'+a+'"]');
+btn('copy').forEach(b=>b.onclick=async()=>{const t=$('code'+b.dataset.n);try{await navigator.clipboard.writeText(t.value);$('msg').textContent='Code copied.'}catch(x){t.select();$('msg').textContent='Code selected. Press Ctrl+C or Cmd+C.'}});
+(async()=>{const d=window.claude&&await window.claude.use('downloads');if(!d)return;
+  const save=async(filename,data)=>{try{await d.save({filename,data});$('msg').textContent='Saved '+filename}catch(x){$('msg').textContent='The file wasn’t saved. Try again, or copy the code.'}};
+  const names=['mesh'];
+  btn('js').forEach(b=>{b.hidden=false;b.onclick=()=>save('model-'+names[b.dataset.n]+'.js',codes[b.dataset.n])});
+  btn('json').forEach(b=>{b.hidden=false;b.onclick=()=>{paint(true);const data=JSON.stringify(out[b.dataset.n].toJSON());paint();save('model-'+names[b.dataset.n]+'.json',data)}})})();
+function frame(){
+  views.forEach(({el,r},i)=>{const w=el.clientWidth,h=el.clientHeight,c=r.domElement;
+    if(c.clientWidth!==w||c.clientHeight!==h)r.setSize(w,h);
+    cam.aspect=w/h;cam.updateProjectionMatrix();r.render(scenes[i],cam)});
+  requestAnimationFrame(frame);
+}
+const demo=new THREE.Mesh(new THREE.TorusKnotGeometry(1,.32,160,24),new THREE.MeshStandardMaterial({color:0x2a8fa8}));
+demo.name='Sample';load(demo);frame();
+</script></body></html>
